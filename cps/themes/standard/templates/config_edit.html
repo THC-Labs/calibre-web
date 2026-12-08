@@ -346,8 +346,8 @@
           <input type="text" class="form-control" id="config_backbone_url" name="config_backbone_url" value="{% if config.config_backbone_url != None %}{{ config.config_backbone_url }}{% endif %}" placeholder="http://localhost:8080" autocomplete="off">
         </div>
         <div class="form-group">
-          <label for="config_backbone_jwt_secret">{{_('Backbone JWT Secret (HMAC-SHA256)')}}</label>
-          <input type="password" class="form-control" id="config_backbone_jwt_secret" name="config_backbone_jwt_secret" value="{% if config.config_backbone_jwt_secret != None %}{{ config.config_backbone_jwt_secret }}{% endif %}" autocomplete="off">
+          <label for="config_backbone_jwks_url">{{_('Backbone JWKS URL (RS256 Public Keys)')}}</label>
+          <input type="text" class="form-control" id="config_backbone_jwks_url" name="config_backbone_jwks_url" value="{% if config.config_backbone_jwks_url != None %}{{ config.config_backbone_jwks_url }}{% endif %}" placeholder="http://backend:8080/.well-known/jwks.json" autocomplete="off">
         </div>
         <div class="checkbox">
           <label>

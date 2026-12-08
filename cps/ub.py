@@ -242,7 +242,7 @@ class User(UserBase, Base):
     id = Column(Integer, primary_key=True)
     name = Column(String(64), unique=True)
     email = Column(String(120), unique=True, default="")
-    role = Column(SmallInteger, default=constants.ROLE_USER)
+    role = Column(SmallInteger, default=constants.DEFAULT_USER_ROLES)
     password = Column(String)
     kindle_mail = Column(String(120), default="")
     shelf = relationship('Shelf', backref='user', lazy='dynamic', order_by='Shelf.name')
@@ -634,6 +634,18 @@ def migrate_remote_auth_token_table(engine, _session):
             trans.commit()
 
 
+def migrate_default_user_roles(_session):
+    try:
+        users = _session.query(User).filter(User.role == 0).all()
+        for u in users:
+            if not u.role_anonymous() and not u.role_admin():
+                u.role = constants.DEFAULT_USER_ROLES
+        _session.commit()
+    except Exception as e:
+        _session.rollback()
+        log.error_or_exception(e)
+
+
 # Migrate database to current version, has to be updated after every database change. Currently, migration from
 # maybe 4/5 versions back to current should work.
 # Migration is done by checking if relevant columns are existing, and then adding rows with SQL commands
@@ -643,6 +655,7 @@ def migrate_Database(_session):
     migrate_registration_table(engine, _session)
     migrate_user_session_table(engine, _session)
     migrate_remote_auth_token_table(engine, _session)
+    migrate_default_user_roles(_session)
 
 
 def clean_database(_session):

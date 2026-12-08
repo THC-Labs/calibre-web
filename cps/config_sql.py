@@ -94,13 +94,13 @@ class _Settings(_Base):
     config_access_log = Column(SmallInteger, default=0)
     config_access_logfile = Column(String, default=logger.DEFAULT_ACCESS_LOG)
 
-    config_uploading = Column(SmallInteger, default=0)
+    config_uploading = Column(SmallInteger, default=1)
     config_anonbrowse = Column(SmallInteger, default=0)
     config_public_reg = Column(SmallInteger, default=0)
     config_remote_login = Column(Boolean, default=False)
     config_kobo_sync = Column(Boolean, default=False)
 
-    config_default_role = Column(SmallInteger, default=0)
+    config_default_role = Column(SmallInteger, default=constants.DEFAULT_USER_ROLES)
     config_default_show = Column(SmallInteger, default=constants.ADMIN_USER_SIDEBAR)
     config_default_language = Column(String(3), default="all")
     config_default_locale = Column(String(2), default="en")
@@ -124,7 +124,7 @@ class _Settings(_Base):
 
     config_backbone_enabled = Column(Boolean, default=False)
     config_backbone_url = Column(String, default='http://localhost:8080')
-    config_backbone_jwt_secret = Column(String, default='')
+    config_backbone_jwks_url = Column(String, default='')
     config_backbone_auto_register = Column(Boolean, default=True)
 
     config_kobo_proxy = Column(Boolean, default=False)
@@ -357,16 +357,43 @@ class ConfigSQL(object):
             return env_val.strip().rstrip("/")
         return self.get_backbone_url()
 
-    def get_backbone_jwt_secret(self):
+    def get_backbone_jwks_url(self):
         env_val = (
-            os.getenv("CALIBRE_BACKBONE_JWT_SECRET") or
-            os.getenv("THC_BACKBONE_JWT_SECRET") or
-            os.getenv("BACKBONE_JWT_SECRET") or
-            os.getenv("JWT_SECRET")
+            os.getenv("CALIBRE_BACKBONE_JWKS_URL") or
+            os.getenv("THC_BACKBONE_JWKS_URL") or
+            os.getenv("BACKBONE_JWKS_URL")
         )
         if env_val:
             return env_val.strip()
-        return getattr(self, "config_backbone_jwt_secret", "") or ""
+        db_val = getattr(self, "config_backbone_jwks_url", "") or ""
+        if db_val.strip():
+            return db_val.strip()
+        return f"{self.get_backbone_internal_url().rstrip('/')}/.well-known/jwks.json"
+
+    def get_backbone_jwt_issuer(self):
+        env_val = (
+            os.getenv("CALIBRE_BACKBONE_JWT_ISSUER") or
+            os.getenv("JWT_ISSUER")
+        )
+        if env_val and env_val.strip():
+            return env_val.strip()
+        return "https://auth.thehashcode.org"
+
+    def get_backbone_jwt_audience(self):
+        env_val = (
+            os.getenv("CALIBRE_BACKBONE_JWT_AUDIENCE") or
+            os.getenv("JWT_AUDIENCE")
+        )
+        if env_val and env_val.strip():
+            return env_val.strip()
+        return "calibre-web"
+
+    def get_backbone_discord_guild_id(self):
+        env_val = (
+            os.getenv("CALIBRE_DISCORD_GUILD_ID") or
+            os.getenv("DISCORD_GUILD_ID")
+        )
+        return env_val.strip() if env_val else ""
 
     def is_backbone_auto_register(self):
         env_val = (
@@ -638,6 +665,17 @@ def load_configuration(session, secret_key):
     if not session.query(_Settings).count():
         session.add(_Settings())
         session.commit()
+    else:
+        settings = session.query(_Settings).first()
+        changed = False
+        if settings.config_default_role == 0 or settings.config_default_role is None:
+            settings.config_default_role = constants.DEFAULT_USER_ROLES
+            changed = True
+        if settings.config_uploading == 0 or settings.config_uploading is None:
+            settings.config_uploading = 1
+            changed = True
+        if changed:
+            session.commit()
 
 
 def get_flask_session_key(_session):
