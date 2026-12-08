@@ -57,13 +57,14 @@ def load_dependencies(optional=False):
                                 elif res.group(10) == "!=":
                                     if sys.platform == res.group(11):
                                         continue
+                            dist_name = re.sub(r'\[.*\]$', '', res.group(1)).strip()
                             if getattr(sys, 'frozen', False):
-                                dep_version = exe_deps[res.group(1).lower().replace('_', '-')]
+                                dep_version = exe_deps[dist_name.lower().replace('_', '-')]
                             else:
                                 if importlib:
-                                    dep_version = version(res.group(1))
+                                    dep_version = version(dist_name)
                                 else:
-                                    dep_version = pkg_resources.get_distribution(res.group(1)).version
+                                    dep_version = pkg_resources.get_distribution(dist_name).version
                         except (ImportNotFound, KeyError):
                             if optional:
                                 continue
