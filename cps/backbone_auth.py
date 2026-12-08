@@ -18,14 +18,14 @@
 
 import base64
 import hmac
-import hashlib
-import json
-import re
 import secrets
-import time
+import threading
 from typing import Optional, Tuple, Dict, Any
 from urllib.parse import urlencode, urlparse, urlunparse
 
+import jwt
+from jwt import PyJWKClient
+from jwt.exceptions import PyJWKClientError, PyJWTError
 import requests
 from flask import Blueprint, request, session, redirect, url_for, flash
 from flask_babel import gettext as _
@@ -42,6 +42,37 @@ log = logger.create()
 
 backbone_auth = Blueprint('backbone_auth', __name__)
 
+ALLOWED_JWT_ALGORITHMS = ["RS256"]
+DEFAULT_JWT_ISSUER = "https://auth.thehashcode.org"
+DEFAULT_JWT_AUDIENCE = "calibre-web"
+REQUIRED_GUILD_ROLE = "ROLE_THC_MEMBER"
+JWKS_CACHE_LIFESPAN_SECONDS = 300
+JWKS_FETCH_TIMEOUT_SECONDS = 5
+
+_jwk_clients_lock = threading.Lock()
+_jwk_clients: Dict[str, PyJWKClient] = {}
+
+
+def _get_jwk_client(jwks_url: str) -> PyJWKClient:
+    """Return a cached, thread-safe PyJWKClient for the given JWKS URL."""
+    with _jwk_clients_lock:
+        client = _jwk_clients.get(jwks_url)
+        if client is None:
+            client = PyJWKClient(
+                jwks_url,
+                cache_jwk_set=True,
+                lifespan=JWKS_CACHE_LIFESPAN_SECONDS,
+                timeout=JWKS_FETCH_TIMEOUT_SECONDS,
+            )
+            _jwk_clients[jwks_url] = client
+        return client
+
+
+def clear_jwk_client_cache() -> None:
+    """Clear cached PyJWKClient instances (useful in tests)."""
+    with _jwk_clients_lock:
+        _jwk_clients.clear()
+
 
 def decode_base64url(s: str) -> bytes:
     """Safely decode a base64url-encoded string with padding correction."""
@@ -56,72 +87,112 @@ def encode_base64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode('ascii').rstrip('=')
 
 
-def verify_backbone_jwt(token: str, secret: str, leeway: int = 30) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+def verify_backbone_jwt(
+    token: str,
+    jwks_url: Optional[str] = None,
+    issuer: str = DEFAULT_JWT_ISSUER,
+    audience: str = DEFAULT_JWT_AUDIENCE,
+    leeway: int = 30,
+    expected_guild_id: Optional[str] = None,
+    jwk_client: Optional[PyJWKClient] = None,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     """
-    Verify and decode a JSON Web Token issued by THC Labs Backbone (HS256).
+    Verify and decode a JSON Web Token issued by THC Labs Backbone (RS256 via JWKS).
 
-    :param token: The raw JWT string (header.payload.signature)
-    :param secret: The HMAC secret key (jwt.secret in backbone)
-    :param leeway: Clock skew allowance in seconds for expiration check
+    Enforces:
+    - alg == "RS256" and non-empty kid header
+    - RS256 signature verified against the public key from JWKS
+    - Required registered claims: exp, sub, iss, aud
+    - iss == issuer, aud == audience
+    - Guild membership claims: guildMember is True, ROLE_THC_MEMBER in roles,
+      non-empty discordId, and optional guildId match when expected_guild_id is set.
+
     :return: (is_valid, payload_dict, error_message)
     """
     if not token or not isinstance(token, str):
         return False, None, "Token must be a non-empty string"
 
-    parts = token.split('.')
-    if len(parts) != 3:
-        return False, None, "Invalid JWT format: expected 3 segments"
+    if not issuer or not isinstance(issuer, str) or not issuer.strip():
+        return False, None, "JWT issuer is not configured"
 
-    header_b64, payload_b64, signature_b64 = parts
+    if not audience or not isinstance(audience, str) or not audience.strip():
+        return False, None, "JWT audience is not configured"
 
-    # Parse header
+    if jwk_client is None:
+        if not jwks_url or not isinstance(jwks_url, str) or not jwks_url.strip():
+            return False, None, "Backbone JWKS URL is not configured"
+        jwk_client = _get_jwk_client(jwks_url.strip())
+
+    # Pre-validate JWT header before fetching/resolving JWKS keys
     try:
-        header_bytes = decode_base64url(header_b64)
-        header = json.loads(header_bytes.decode('utf-8'))
-    except Exception as e:
-        return False, None, f"Failed to decode JWT header: {e}"
+        header = jwt.get_unverified_header(token)
+    except PyJWTError as e:
+        return False, None, f"Invalid JWT header: {e}"
 
-    SUPPORTED_ALGS = {
-        "HS256": hashlib.sha256,
-        "HS384": hashlib.sha384,
-        "HS512": hashlib.sha512,
-    }
     alg = header.get("alg")
-    if alg not in SUPPORTED_ALGS:
-        return False, None, f"Unsupported JWT algorithm: {alg} (expected one of {', '.join(SUPPORTED_ALGS.keys())})"
+    if alg not in ALLOWED_JWT_ALGORITHMS:
+        return False, None, f"Unsupported JWT algorithm: {alg} (expected RS256)"
 
-    # Verify signature
-    if not secret:
-        log.warning("Backbone JWT secret is empty or not configured")
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid.strip():
+        return False, None, "JWT header missing required kid"
 
-    message = f"{header_b64}.{payload_b64}".encode('utf-8')
-    expected_sig = hmac.new(secret.encode('utf-8'), message, SUPPORTED_ALGS[alg]).digest()
-    expected_sig_b64 = encode_base64url(expected_sig)
-
-    if not hmac.compare_digest(signature_b64, expected_sig_b64):
-        return False, None, "Invalid JWT signature"
-
-    # Parse payload
+    # Resolve RSA public signing key from JWKS
     try:
-        payload_bytes = decode_base64url(payload_b64)
-        payload = json.loads(payload_bytes.decode('utf-8'))
-    except Exception as e:
-        return False, None, f"Failed to decode JWT payload: {e}"
+        signing_key = jwk_client.get_signing_key_from_jwt(token)
+    except (PyJWKClientError, PyJWTError) as e:
+        return False, None, f"Failed to resolve JWT signing key: {e}"
 
-    # Verify expiration
-    now = time.time()
-    exp = payload.get("exp")
-    if exp is not None:
-        try:
-            exp_timestamp = float(exp)
-            if exp_timestamp < (now - leeway):
-                return False, None, "JWT token has expired"
-        except (ValueError, TypeError):
-            return False, None, "Invalid exp claim format in JWT"
+    # Verify RS256 signature and required registered claims
+    try:
+        payload = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=ALLOWED_JWT_ALGORITHMS,
+            issuer=issuer.strip(),
+            audience=audience.strip(),
+            leeway=leeway,
+            options={
+                "require": ["exp", "sub", "iss", "aud"],
+                "verify_signature": True,
+                "verify_exp": True,
+                "verify_iss": True,
+                "verify_aud": True,
+            },
+        )
+    except jwt.ExpiredSignatureError:
+        return False, None, "JWT token has expired"
+    except jwt.InvalidIssuerError:
+        return False, None, "Invalid JWT issuer (iss)"
+    except jwt.InvalidAudienceError:
+        return False, None, "Invalid JWT audience (aud)"
+    except jwt.MissingRequiredClaimError as e:
+        return False, None, f"JWT missing required claim: {e.claim}"
+    except jwt.InvalidSignatureError:
+        return False, None, "Invalid JWT signature"
+    except PyJWTError as e:
+        return False, None, f"JWT verification failed: {e}"
 
-    # Verify subject
-    if not payload.get("sub"):
+    sub = payload.get("sub")
+    if not isinstance(sub, str) or not sub.strip():
         return False, None, "JWT missing required subject (sub) claim"
+
+    # Enforce THC guild membership claims
+    if payload.get("guildMember") is not True:
+        return False, None, "THC guild membership required (guildMember must be true)"
+
+    roles = payload.get("roles")
+    if not isinstance(roles, list) or REQUIRED_GUILD_ROLE not in roles:
+        return False, None, f"THC guild membership role required ({REQUIRED_GUILD_ROLE})"
+
+    discord_id = payload.get("discordId")
+    if not isinstance(discord_id, str) or not discord_id.strip():
+        return False, None, "JWT missing required discordId claim"
+
+    if expected_guild_id and expected_guild_id.strip():
+        token_guild_id = payload.get("guildId")
+        if not isinstance(token_guild_id, str) or token_guild_id.strip() != expected_guild_id.strip():
+            return False, None, "JWT guildId does not match configured THC guild"
 
     return True, payload, None
 
@@ -129,6 +200,7 @@ def verify_backbone_jwt(token: str, secret: str, leeway: int = 30) -> Tuple[bool
 def exchange_code_for_jwt(
     backbone_url: str,
     code: str,
+    redirect_uri: Optional[str] = None,
     timeout: Tuple[float, float] = (5.0, 10.0)
 ) -> Tuple[Optional[str], Optional[str]]:
     """
@@ -136,12 +208,16 @@ def exchange_code_for_jwt(
 
     :param backbone_url: Base URL of the backbone server
     :param code: One-time authorization code received in callback
+    :param redirect_uri: Optional callback URI to enforce code-to-redirect binding
     :param timeout: (connect_timeout, read_timeout)
     :return: (jwt_token, error_message)
     """
     token_endpoint = f"{backbone_url.rstrip('/')}/auth/token"
+    params = {"code": code}
+    if redirect_uri:
+        params["redirect_uri"] = redirect_uri
     try:
-        response = requests.post(token_endpoint, params={"code": code}, timeout=timeout)
+        response = requests.post(token_endpoint, params=params, timeout=timeout)
         if response.status_code == 200:
             data = response.json()
             jwt_token = data.get("token")
@@ -191,6 +267,7 @@ def login():
     callback_url = urlunparse((parsed.scheme, parsed.netloc, '/auth/callback', '', '', ''))
 
     params = {
+        'client_id': config.get_backbone_jwt_audience(),
         'redirect_uri': callback_url,
         'state': state
     }
@@ -226,7 +303,10 @@ def callback():
         return redirect(url_for('web.login'))
 
     backbone_internal_url = config.get_backbone_internal_url()
-    jwt_secret = config.get_backbone_jwt_secret()
+    jwks_url = config.get_backbone_jwks_url()
+    jwt_issuer = config.get_backbone_jwt_issuer()
+    jwt_audience = config.get_backbone_jwt_audience()
+    expected_guild_id = config.get_backbone_discord_guild_id()
 
     # Step 1: Exchange code for JWT
     jwt_token, err = exchange_code_for_jwt(backbone_internal_url, code)
@@ -235,8 +315,14 @@ def callback():
         flash(_("Could not complete Discord authentication: %(error)s", error=err), category="error")
         return redirect(url_for('web.login'))
 
-    # Step 2: Cryptographically verify JWT
-    valid, payload, err = verify_backbone_jwt(jwt_token, jwt_secret)
+    # Step 2: Cryptographically verify RS256 JWT via JWKS and enforce iss/aud/guild claims
+    valid, payload, err = verify_backbone_jwt(
+        jwt_token,
+        jwks_url=jwks_url,
+        issuer=jwt_issuer,
+        audience=jwt_audience,
+        expected_guild_id=expected_guild_id or None,
+    )
     if not valid or payload is None:
         log.error("Backbone JWT verification rejected: %s", err)
         flash(_("Security verification failed: %(error)s", error=err), category="error")
@@ -349,9 +435,12 @@ def callback():
     new_user.name = candidate_name
     new_user.email = candidate_email[:120]
     new_user.password = generate_password_hash(secrets.token_urlsafe(32))
-    new_user.role = getattr(config, 'config_default_role', constants.ROLE_USER)
+    default_role = getattr(config, 'config_default_role', None)
+    if not default_role:
+        default_role = constants.DEFAULT_USER_ROLES
+    new_user.role = default_role
     new_user.locale = getattr(config, 'config_default_locale', 'en')
-    new_user.sidebar_view = getattr(config, 'config_default_show', 1)
+    new_user.sidebar_view = getattr(config, 'config_default_show', constants.ADMIN_USER_SIDEBAR)
     new_user.allowed_tags = getattr(config, 'config_allowed_tags', "")
     new_user.denied_tags = getattr(config, 'config_denied_tags', "")
     new_user.allowed_column_value = getattr(config, 'config_allowed_column_value', "")

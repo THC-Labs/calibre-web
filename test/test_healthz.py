@@ -64,30 +64,38 @@ class TestEnvironmentNamespaceResolution(unittest.TestCase):
             self.assertEqual(self.config.get_config_port(), 9003)
 
     def test_backbone_env_precedence(self):
+        self.assertFalse(hasattr(self.config, "get_backbone_jwt_secret"))
+
         with patch.dict(os.environ, {
             "CALIBRE_BACKBONE_ENABLED": "true",
             "CALIBRE_BACKBONE_URL": "http://calibre-auth:8080",
             "CALIBRE_BACKBONE_INTERNAL_URL": "http://internal-auth:8080",
-            "CALIBRE_BACKBONE_JWT_SECRET": "calibre-secret-123",
+            "CALIBRE_BACKBONE_JWKS_URL": "http://backend:8080/.well-known/jwks.json",
+            "CALIBRE_BACKBONE_JWT_ISSUER": "https://auth.thehashcode.org",
+            "CALIBRE_BACKBONE_JWT_AUDIENCE": "calibre-web",
             "CALIBRE_BACKBONE_AUTO_REGISTER": "true"
         }, clear=True):
             self.assertTrue(self.config.is_backbone_enabled())
             self.assertEqual(self.config.get_backbone_url(), "http://calibre-auth:8080")
             self.assertEqual(self.config.get_backbone_internal_url(), "http://internal-auth:8080")
-            self.assertEqual(self.config.get_backbone_jwt_secret(), "calibre-secret-123")
+            self.assertEqual(self.config.get_backbone_jwks_url(), "http://backend:8080/.well-known/jwks.json")
+            self.assertEqual(self.config.get_backbone_jwt_issuer(), "https://auth.thehashcode.org")
+            self.assertEqual(self.config.get_backbone_jwt_audience(), "calibre-web")
             self.assertTrue(self.config.is_backbone_auto_register())
 
+        # Fallback: derive JWKS URL from BACKBONE_INTERNAL_URL and use defaults for issuer/audience
         with patch.dict(os.environ, {
             "BACKBONE_ENABLED": "true",
             "BACKBONE_URL": "http://generic-auth:8080",
             "BACKBONE_INTERNAL_URL": "http://generic-internal:8080",
-            "JWT_SECRET": "generic-secret-456",
             "BACKBONE_AUTO_REGISTER": "false"
         }, clear=True):
             self.assertTrue(self.config.is_backbone_enabled())
             self.assertEqual(self.config.get_backbone_url(), "http://generic-auth:8080")
             self.assertEqual(self.config.get_backbone_internal_url(), "http://generic-internal:8080")
-            self.assertEqual(self.config.get_backbone_jwt_secret(), "generic-secret-456")
+            self.assertEqual(self.config.get_backbone_jwks_url(), "http://generic-internal:8080/.well-known/jwks.json")
+            self.assertEqual(self.config.get_backbone_jwt_issuer(), "https://auth.thehashcode.org")
+            self.assertEqual(self.config.get_backbone_jwt_audience(), "calibre-web")
             self.assertFalse(self.config.is_backbone_auto_register())
 
 

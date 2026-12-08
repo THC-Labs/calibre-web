@@ -1322,7 +1322,7 @@ def register_post():
         content.email = email
         password = generate_random_password(config.config_password_min_length)
         content.password = generate_password_hash(password)
-        content.role = config.config_default_role
+        content.role = config.config_default_role if config.config_default_role else constants.DEFAULT_USER_ROLES
         content.locale = config.config_default_locale
         content.sidebar_view = config.config_default_show
         content.allowed_tags = config.config_allowed_tags

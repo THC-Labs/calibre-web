@@ -12,7 +12,7 @@ ENV ENVIRONMENT=production \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=8083 \
     CALIBRE_PORT=8083 \
-    CALIBRE_DBPATH=/app
+    CALIBRE_DBPATH=/config
 
 # 2. Install runtime system dependencies (including wget for HEALTHCHECK)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -38,9 +38,10 @@ COPY optional-requirements.txt* ./
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# 5. Copy application source code and set ownership
+# 5. Copy application source code and prepare persistent mountpoints
 COPY . /app
-RUN chown -R calibre:calibre /app
+RUN mkdir -p /config /books && \
+    chown -R calibre:calibre /app /config /books
 
 # 6. Unprivileged Execution
 USER calibre

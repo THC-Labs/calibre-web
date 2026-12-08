@@ -68,6 +68,7 @@ ROLE_ANONYMOUS          = 1 << 5
 ROLE_EDIT_SHELFS        = 1 << 6
 ROLE_DELETE_BOOKS       = 1 << 7
 ROLE_VIEWER             = 1 << 8
+DEFAULT_USER_ROLES      = ROLE_DOWNLOAD | ROLE_UPLOAD | ROLE_PASSWD | ROLE_VIEWER
 
 ALL_ROLES = {
                 "admin_role": ROLE_ADMIN,

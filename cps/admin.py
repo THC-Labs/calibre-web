@@ -1214,7 +1214,7 @@ def _configuration_oauth_helper(to_save):
 def _configuration_backbone_helper(to_save):
     _config_checkbox(to_save, "config_backbone_enabled")
     _config_string(to_save, "config_backbone_url")
-    _config_string(to_save, "config_backbone_jwt_secret")
+    _config_string(to_save, "config_backbone_jwks_url")
     _config_checkbox(to_save, "config_backbone_auto_register")
     return False
 
@@ -1328,7 +1328,7 @@ def new_user():
         to_save = request.form.to_dict()
         _handle_new_user(to_save, content, languages, translations, kobo_support)
     else:
-        content.role = config.config_default_role
+        content.role = config.config_default_role if config.config_default_role else constants.DEFAULT_USER_ROLES
         content.sidebar_view = config.config_default_show
         content.locale = config.config_default_locale
         content.default_language = config.config_default_language
@@ -1656,7 +1656,7 @@ def ldap_import_create_user(user, user_data):
     content.kindle_mail = ereader_mail
     content.default_language = config.config_default_language
     content.locale = config.config_default_locale
-    content.role = config.config_default_role
+    content.role = config.config_default_role if config.config_default_role else constants.DEFAULT_USER_ROLES
     content.sidebar_view = config.config_default_show
     content.allowed_tags = config.config_allowed_tags
     content.denied_tags = config.config_denied_tags
