@@ -17,6 +17,7 @@
 #   along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import os
+import shutil
 import sys
 import json
 
@@ -664,10 +665,102 @@ def _migrate_database(session, secret_key):
     _migrate_table(session, _Flask_Settings)
 
 
+def _read_mountpoints(mountinfo_path="/proc/self/mountinfo"):
+    mounts = {"/"}
+    if not os.path.isfile(mountinfo_path):
+        return mounts
+    try:
+        with open(mountinfo_path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) >= 5:
+                    mounts.add(parts[4].replace("\\040", " "))
+    except OSError:
+        pass
+    return mounts
+
+
+def _deepest_mountpoint(path, mountpoints):
+    norm = os.path.abspath(path)
+    while True:
+        if norm in mountpoints:
+            return norm
+        parent = os.path.dirname(norm)
+        if parent == norm:
+            return "/"
+        norm = parent
+
+
+def _seed_metadata_db(target_dir, cur_dir, seed_db_path):
+    os.makedirs(target_dir, exist_ok=True)
+    target_db = os.path.join(target_dir, "metadata.db")
+    if os.path.isfile(target_db):
+        return True
+    candidates = []
+    if cur_dir:
+        candidates.append(os.path.join(os.path.abspath(cur_dir), "metadata.db"))
+    candidates.append(seed_db_path or os.path.join(constants.BASE_DIR, "library", "metadata.db"))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            shutil.copyfile(candidate, target_db)
+            return True
+    return False
+
+
+def _select_persistent_volume(mounts, app_mount, books_dir, cfg_dir):
+    if (os.path.isdir(books_dir)
+            and _deepest_mountpoint(books_dir, mounts) != app_mount
+            and os.access(books_dir, os.W_OK | os.X_OK)):
+        return books_dir
+    if (os.path.isdir(cfg_dir)
+            and _deepest_mountpoint(cfg_dir, mounts) != app_mount
+            and os.access(cfg_dir, os.W_OK | os.X_OK)):
+        return os.path.join(cfg_dir, "library")
+    return None
+
+
+def ensure_persistent_calibre_dir(settings, mountpoints=None, books_dir="/books",
+                                  config_dir=None, base_dir=None, seed_db_path=None):
+    """Relocate config_calibre_dir off ephemeral container layer (e.g. /app/library) onto a mounted volume."""
+    cur_dir = (getattr(settings, "config_calibre_dir", None) or "").strip()
+    explicit_dir = (os.getenv("CALIBRE_LIBRARY_DIR") or os.getenv("THC_CALIBRE_LIBRARY_DIR") or "").strip()
+    if explicit_dir:
+        target_dir = os.path.abspath(explicit_dir)
+    else:
+        mounts = mountpoints if mountpoints is not None else _read_mountpoints()
+        app_base = os.path.abspath(base_dir or constants.BASE_DIR)
+        app_mount = _deepest_mountpoint(app_base, mounts)
+        cfg_dir = os.path.abspath(config_dir or constants.CONFIG_DIR)
+        target_dir = _select_persistent_volume(mounts, app_mount, os.path.abspath(books_dir), cfg_dir)
+        if not target_dir:
+            return False
+        if cur_dir:
+            abs_cur = os.path.abspath(cur_dir)
+            if (_deepest_mountpoint(abs_cur, mounts) != app_mount
+                    and os.path.isfile(os.path.join(abs_cur, "metadata.db"))
+                    and os.access(abs_cur, os.W_OK | os.X_OK)):
+                return False
+
+    try:
+        if not _seed_metadata_db(target_dir, cur_dir, seed_db_path):
+            return False
+    except OSError as exc:
+        log.error("Failed to initialize persistent Calibre library at %s: %s", target_dir, exc)
+        return False
+
+    if settings.config_calibre_dir != target_dir:
+        log.warning("Relocating Calibre library from '%s' to persistent volume '%s'", cur_dir or "<unset>", target_dir)
+        settings.config_calibre_dir = target_dir
+        return True
+    return False
+
+
 def load_configuration(session, secret_key):
     _migrate_database(session, secret_key)
     if not session.query(_Settings).count():
-        session.add(_Settings())
+        settings = _Settings()
+        ensure_persistent_calibre_dir(settings)
+        session.add(settings)
         session.commit()
     else:
         settings = session.query(_Settings).first()
@@ -677,6 +770,8 @@ def load_configuration(session, secret_key):
             changed = True
         if settings.config_uploading == 0 or settings.config_uploading is None:
             settings.config_uploading = 1
+            changed = True
+        if ensure_persistent_calibre_dir(settings):
             changed = True
         if changed:
             session.commit()
