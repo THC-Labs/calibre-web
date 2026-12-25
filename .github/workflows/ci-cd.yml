@@ -124,7 +124,7 @@ jobs:
             
             # The VPS pins images by commit tag (no :latest). Bump the pin to the
             # commit that just passed CI, then pull and recreate only this service.
-            NEW_TAG="sha-${GITHUB_SHA::7}"
+            NEW_TAG="sha-$(echo "${{ github.sha }}" | cut -c1-7)"
             IMAGE_RE='ghcr\.io/thc-labs/calibre-web:[A-Za-z0-9._-]+'
             FILES=$(grep -lEi "$IMAGE_RE" docker-compose*.yml compose*.yml .env 2>/dev/null || true)
             if [ -z "$FILES" ]; then
