@@ -21,6 +21,8 @@
 #  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import os
+import tempfile
+import zipfile
 from datetime import datetime, timezone
 import json
 from shutil import copyfile
@@ -37,7 +39,7 @@ from sqlalchemy.exc import OperationalError, IntegrityError, InterfaceError
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.expression import func
 
-from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status
+from . import constants, logger, isoLanguages, gdriveutils, uploader, helper, kobo_sync_status, zip_import
 from .clean_html import clean_string
 from . import config, ub, db, calibre_db
 from .services.worker import WorkerThread
@@ -46,7 +48,7 @@ from .render_template import render_title_template
 from .binary_helper import resolve_binary_path, SUPPORTED_UNRAR_BINARIES
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
-from .file_helper import validate_mime_type
+from .file_helper import validate_mime_type, get_temp_dir
 from .usermanagement import user_login_required, login_required_if_no_ano
 from .string_helper import strip_whitespaces
 
@@ -102,6 +104,37 @@ def edit_book(book_id):
     return do_edit_book(book_id)
 
 
+def _flash_and_log_zip_summary(stats, archive_name="archive.zip"):
+    total = stats.get("total", 0)
+    added = stats.get("added", 0)
+    skipped = stats.get("skipped", 0)
+    failed = stats.get("failed", 0)
+    if total == 0:
+        msg = _("No supported ebooks found inside ZIP archive '%(name)s'.", name=archive_name)
+        flash(msg, category="warning")
+    else:
+        msg = _(
+            "ZIP '%(name)s' processed: %(added)d added, %(skipped)d identical skipped, %(failed)d failed.",
+            name=archive_name,
+            added=added,
+            skipped=skipped,
+            failed=failed,
+        )
+        flash(msg, category="success" if failed == 0 else "warning")
+    WorkerThread.add(current_user.name, TaskUpload(N_("ZIP import: %(name)s", name=escape(archive_name)), escape(archive_name)))
+
+
+def _cleanup_temp_meta(meta):
+    if not meta:
+        return
+    for temp_path in (meta.file_path, meta.cover):
+        if temp_path and os.path.isfile(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
 @editbook.route("/upload", methods=["POST"])
 @login_required_if_no_ano
 @upload_required
@@ -110,7 +143,33 @@ def upload():
         book_id = request.form.get('book_id', -1)
         return do_edit_book(book_id, request.files.getlist("btn-upload-format"))
     elif len(request.files.getlist("btn-upload")):
-        for requested_file in request.files.getlist("btn-upload"):
+        uploaded_files = request.files.getlist("btn-upload")
+        uploader_tag = zip_import.get_uploader_tag_name(current_user)
+        for requested_file in uploaded_files:
+            filename = requested_file.filename or ""
+            if filename.lower().endswith(".zip"):
+                tmp_zip_path = None
+                try:
+                    fd, tmp_zip_path = tempfile.mkstemp(dir=get_temp_dir(), suffix=".zip")
+                    os.close(fd)
+                    requested_file.save(tmp_zip_path)
+                    if not zipfile.is_zipfile(tmp_zip_path):
+                        flash(_("Uploaded file '%(name)s' is not a valid ZIP archive.", name=filename), category="error")
+                        return make_response(jsonify(location=url_for("web.index")))
+                    stats = zip_import.import_zip_archive(tmp_zip_path, current_user)
+                    _flash_and_log_zip_summary(stats, filename)
+                except Exception as e:
+                    calibre_db.session.rollback()
+                    log.error_or_exception("ZIP upload error: {}".format(e))
+                    flash(_("Failed to import ZIP '%(name)s': %(error)s", name=filename, error=e), category="error")
+                finally:
+                    if tmp_zip_path and os.path.isfile(tmp_zip_path):
+                        try:
+                            os.unlink(tmp_zip_path)
+                        except OSError:
+                            pass
+                continue
+
             try:
                 modify_date = False
                 # create the function for sorting...
@@ -119,10 +178,31 @@ def upload():
                 if error:
                     return error
 
+                existing_book = zip_import.find_exact_binary_duplicate(
+                    meta.file_path, meta.extension.lstrip(".")
+                )
+                if existing_book:
+                    _cleanup_temp_meta(meta)
+                    if zip_import.ensure_book_has_tag(existing_book, uploader_tag):
+                        calibre_db.set_metadata_dirty(existing_book.id)
+                    calibre_db.session.commit()
+                    flash(
+                        _("Exact identical file already exists in library: '%(title)s'. Skipped duplicate.",
+                          title=existing_book.title),
+                        category="info",
+                    )
+                    if len(uploaded_files) < 2:
+                        return make_response(jsonify(location=url_for("web.show_book", book_id=existing_book.id)))
+                    continue
+
+                if isinstance(meta.description, list):
+                    meta = meta._replace(description="\n".join(str(x) for x in meta.description))
+
                 db_book, input_authors, title_dir = create_book_on_upload(modify_date, meta)
 
                 # Comments need book id therefore only possible after flush
                 modify_date |= edit_book_comments(Markup(meta.description).unescape(), db_book)
+                modify_date |= zip_import.ensure_book_has_tag(db_book, uploader_tag)
 
                 book_id = db_book.id
                 title = db_book.title
@@ -157,7 +237,7 @@ def upload():
                 WorkerThread.add(current_user.name, TaskUpload(upload_text, escape(title)))
                 helper.add_book_to_thumbnail_cache(book_id)
 
-                if len(request.files.getlist("btn-upload")) < 2:
+                if len(uploaded_files) < 2:
                     if current_user.role_edit() or current_user.role_admin():
                         resp = {"location": url_for('edit-book.show_edit_book', book_id=book_id)}
                         return make_response(jsonify(resp))
@@ -171,6 +251,78 @@ def upload():
                       category="error")
         return make_response(jsonify(location=url_for("web.index")))
     abort(404)
+
+
+@editbook.route("/upload/chunk", methods=["POST"])
+@login_required_if_no_ano
+@upload_required
+def upload_zip_chunk():
+    upload_id = (request.form.get("upload_id") or "").strip()
+    try:
+        chunk_index = int(request.form.get("chunk_index", -1))
+        total_chunks = int(request.form.get("total_chunks", -1))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid chunk indices"}), 400
+
+    chunk_file = request.files.get("chunk")
+    if chunk_file is None:
+        return jsonify({"error": "Missing chunk file"}), 400
+
+    try:
+        zip_import.append_zip_chunk(current_user.id, upload_id, chunk_index, total_chunks, chunk_file.stream)
+        if chunk_index + 1 == total_chunks:
+            total_books = zip_import.finalize_staged_zip(current_user.id, upload_id)
+            return jsonify({"status": "ready", "upload_id": upload_id, "total_books": total_books})
+        return jsonify({"status": "uploading", "upload_id": upload_id, "chunk_index": chunk_index})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        log.error_or_exception(f"Chunked ZIP upload failed: {exc}")
+        return jsonify({"error": "Failed to stage ZIP upload"}), 500
+
+
+@editbook.route("/upload/process_zip", methods=["POST"])
+@login_required_if_no_ano
+@upload_required
+def process_zip_batch():
+    payload = request.get_json(silent=True) or request.form
+    upload_id = (payload.get("upload_id") or "").strip()
+    archive_name = (payload.get("filename") or "archive.zip").strip() or "archive.zip"
+    try:
+        batch_size = int(payload.get("batch_size", 10))
+    except (TypeError, ValueError):
+        batch_size = 10
+
+    try:
+        result = zip_import.process_next_zip_batch(current_user.id, upload_id, current_user, batch_size=batch_size)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        calibre_db.session.rollback()
+        log.error_or_exception(f"Chunked ZIP processing failed: {exc}")
+        return jsonify({"error": "Failed to process ZIP batch"}), 500
+
+    if result["done"]:
+        _flash_and_log_zip_summary(result, archive_name)
+        return jsonify({
+            "status": "done",
+            "processed": result["processed"],
+            "total": result["total"],
+            "added": result["added"],
+            "skipped": result["skipped"],
+            "failed": result["failed"],
+            "location": url_for("web.index"),
+        })
+    return jsonify({
+        "status": "processing",
+        "processed": result["processed"],
+        "total": result["total"],
+        "added": result["added"],
+        "skipped": result["skipped"],
+        "failed": result["failed"],
+    })
 
 
 @editbook.route("/admin/book/convert/<int:book_id>", methods=['POST'])
@@ -871,13 +1023,14 @@ def prepare_authors(authr, calibre_path, gdrive=False):
     return input_authors
 
 
-def prepare_authors_on_upload(title, authr):
+def prepare_authors_on_upload(title, authr, silent=False):
     if title != _('Unknown') and authr != _('Unknown'):
         entry = calibre_db.check_exists_book(authr, title)
         if entry:
             log.info("Uploaded book probably exists in library")
-            flash(_("Uploaded book probably exists in the library, consider to change before upload new: ")
-                  + Markup(render_title_template('book_exists_flash.html', entry=entry)), category="warning")
+            if not silent:
+                flash(_("Uploaded book probably exists in the library, consider to change before upload new: ")
+                      + Markup(render_title_template('book_exists_flash.html', entry=entry)), category="warning")
 
     input_authors = prepare_authors(authr, config.get_book_path(), config.config_use_google_drive)
 
@@ -901,10 +1054,10 @@ def prepare_authors_on_upload(title, authr):
     return sort_authors, input_authors, db_author
 
 
-def create_book_on_upload(modify_date, meta):
+def create_book_on_upload(modify_date, meta, silent=False):
     title = meta.title
     authr = meta.author
-    sort_authors, input_authors, db_author = prepare_authors_on_upload(title, authr)
+    sort_authors, input_authors, db_author = prepare_authors_on_upload(title, authr, silent=silent)
 
     title_dir = helper.get_valid_filename(title, chars=96)
     author_dir = helper.get_valid_filename(db_author.name, chars=96)
@@ -930,7 +1083,7 @@ def create_book_on_upload(modify_date, meta):
     # add languages
     invalid = []
     modify_date |= edit_book_languages(meta.languages, db_book, upload_mode=True, invalid=invalid)
-    if invalid:
+    if invalid and not silent:
         for lang in invalid:
             flash(_("'%(langname)s' is not a valid language", langname=lang), category="warning")
 
@@ -957,7 +1110,7 @@ def create_book_on_upload(modify_date, meta):
     for type_key, type_value in meta.identifiers:
         identifier_list.append(db.Identifiers(type_value, type_key, db_book.id))
     modification, warning = modify_identifiers(identifier_list, db_book.identifiers, calibre_db.session)
-    if warning:
+    if warning and not silent:
         flash(_("Identifiers are not Case Sensitive, Overwriting Old Identifier"), category="warning")
     modify_date |= modification
 
@@ -1015,9 +1168,10 @@ def move_coverfile(meta, db_book):
 
 
 def delete_whole_book(book_id, book):
-    # delete book from shelves, Downloads, Read list
+    # delete book from shelves, Downloads, Read list, Ratings
     ub.session.query(ub.BookShelf).filter(ub.BookShelf.book_id == book_id).delete()
     ub.session.query(ub.ReadBook).filter(ub.ReadBook.book_id == book_id).delete()
+    ub.session.query(ub.BookRating).filter(ub.BookRating.book_id == book_id).delete()
     ub.delete_download(book_id)
     ub.session_commit()
 

@@ -140,10 +140,38 @@
                     {% endif %}
                 {% endfor %}
             </p>
-            {% if entry.ratings.__len__() > 0 %}
+            {% set current_stars = ((entry.ratings[0].rating/2)|int) if entry.ratings|length > 0 else 0 %}
+            {% if not current_user.is_anonymous %}
+                <div class="rating js-book-rating"
+                     data-rate-url="{{ url_for('web.rate_book', book_id=entry.id) }}"
+                     data-csrf="{{ csrf_token() }}"
+                     data-display-stars="{{ current_stars }}"
+                     data-user-rating="{{ user_rating|default(0) }}">
+                    <p>
+                        {% for number in range(1, 6) %}
+                            <span class="glyphicon {% if number <= current_stars %}glyphicon-star good{% else %}glyphicon-star-empty{% endif %} js-rate-star"
+                                  data-stars="{{ number }}"
+                                  role="button"
+                                  tabindex="0"
+                                  title="{{ number }} / 5"
+                                  style="cursor: pointer;"></span>
+                        {% endfor %}
+                        <a href="#" class="js-rate-clear text-muted" title="{{ _('Clear rating') }}" style="{% if not user_rating %}display:none;{% endif %} margin-left: 4px; text-decoration: none;">&times;</a>
+                        <small class="js-rate-summary text-muted" style="margin-left: 6px;">
+                            {% if rating_count and rating_count > 0 %}
+                                {{ rating_avg }} / 5 ({{ rating_count }}){% if user_rating %} &middot; {{ _('Yours') }}: {{ user_rating }}/5{% endif %}
+                            {% elif entry.ratings|length > 0 %}
+                                {{ rating_avg }} / 5
+                            {% else %}
+                                {{ _('Rate this version') }}
+                            {% endif %}
+                        </small>
+                    </p>
+                </div>
+            {% elif entry.ratings.__len__() > 0 %}
                 <div class="rating">
                     <p>
-                        {% for number in range((entry.ratings[0].rating/2)|int(2)) %}
+                        {% for number in range(current_stars) %}
                             <span class="glyphicon glyphicon-star good"></span>
                             {% if loop.last and loop.index < 5 %}
                                 {% for numer in range(5 - loop.index) %}

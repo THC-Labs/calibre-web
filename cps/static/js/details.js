@@ -171,3 +171,74 @@ $(document).on("click", function (e) {
             });
     });
 })();
+
+(function() {
+    function renderStars($widget, stars) {
+        $widget.find(".js-rate-star").each(function() {
+            var $star = $(this);
+            var val = parseInt($star.attr("data-stars"), 10);
+            if (val <= stars) {
+                $star.removeClass("glyphicon-star-empty").addClass("glyphicon-star good");
+            } else {
+                $star.removeClass("glyphicon-star good").addClass("glyphicon-star-empty");
+            }
+        });
+    }
+
+    function sendRating($widget, rating) {
+        $.ajax({
+            method: "POST",
+            url: $widget.attr("data-rate-url"),
+            data: {
+                rating: rating,
+                csrf_token: $widget.attr("data-csrf") || $("input[name='csrf_token']").val()
+            },
+            success: function(data) {
+                if (!data || data.status !== "ok") {
+                    return;
+                }
+                $widget.attr("data-display-stars", data.display_stars);
+                $widget.attr("data-user-rating", data.user_rating);
+                renderStars($widget, data.display_stars);
+                var $clear = $widget.find(".js-rate-clear");
+                var $summary = $widget.find(".js-rate-summary");
+                if (data.user_rating > 0) {
+                    $clear.show();
+                } else {
+                    $clear.hide();
+                }
+                if (data.rating_count > 0) {
+                    var txt = data.avg_rating + " / 5 (" + data.rating_count + ")";
+                    if (data.user_rating > 0) {
+                        txt += " \u00b7 " + data.user_rating + "/5";
+                    }
+                    $summary.text(txt);
+                } else {
+                    $summary.text("");
+                }
+            }
+        });
+    }
+
+    $(document).off(".rating");
+    $(document).on("mouseenter.rating", ".single .js-book-rating .js-rate-star", function() {
+        var $star = $(this);
+        var $widget = $star.closest(".js-book-rating");
+        renderStars($widget, parseInt($star.attr("data-stars"), 10));
+    });
+    $(document).on("mouseleave.rating", ".single .js-book-rating", function() {
+        var $widget = $(this);
+        renderStars($widget, parseInt($widget.attr("data-display-stars"), 10) || 0);
+    });
+    $(document).on("click.rating", ".single .js-book-rating .js-rate-star", function() {
+        var $star = $(this);
+        var $widget = $star.closest(".js-book-rating");
+        sendRating($widget, parseInt($star.attr("data-stars"), 10));
+    });
+    $(document).on("click.rating", ".single .js-book-rating .js-rate-clear", function(e) {
+        e.preventDefault();
+        var $widget = $(this).closest(".js-book-rating");
+        sendRating($widget, 0);
+    });
+})();
+
