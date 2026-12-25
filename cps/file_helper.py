@@ -39,7 +39,8 @@ def get_mimetype(ext):
     # overwrite some mimetypes for proper file detection
     mimes = {".fb2": "text/xml",
              ".cbz": "application/zip",
-             ".cbr": "application/x-rar"
+             ".cbr": "application/x-rar",
+             ".zip": "application/zip"
              }
     return mimes.get(ext, mimetypes.types_map[ext])
 
@@ -47,7 +48,7 @@ def get_mimetype(ext):
 def get_temp_dir():
     base_tmp_dir = os.path.join(gettempdir(), 'calibre_web')
     from . import config
-    instance_value = "{}|{}".format(config.config_calibre_dir or "", config.config_port or "")
+    instance_value = "{}|{}".format(getattr(config, "config_calibre_dir", "") or "", getattr(config, "config_port", "") or "")
     instance_key = hashlib.md5(instance_value.encode('utf-8')).hexdigest()  # nosec
     tmp_dir = os.path.join(base_tmp_dir, "instance_{}".format(instance_key[:12]))
     if not os.path.isdir(tmp_dir):

@@ -125,7 +125,8 @@ $(".container-fluid").bind('drop', function (e) {
         $(this).css('background', '');
         const dt = new DataTransfer();
         jQuery.each(files, function (index, item) {
-            if (test.indexOf(item.name.substr(item.name.lastIndexOf('.'))) !== -1) {
+            var dotIdx = item.name.lastIndexOf(".");
+            if (dotIdx !== -1 && test.toLowerCase().indexOf(item.name.substr(dotIdx).toLowerCase()) !== -1) {
                 dt.items.add(item);
             }
         });

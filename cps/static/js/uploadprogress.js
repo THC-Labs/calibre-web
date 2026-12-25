@@ -41,9 +41,28 @@
     "  </div>" +
     "</div>";
 
+    function generateUploadId() {
+        var chars = "0123456789abcdef";
+        var id = "";
+        var i;
+        if (window.crypto && window.crypto.getRandomValues) {
+            var buf = new Uint8Array(16);
+            window.crypto.getRandomValues(buf);
+            for (i = 0; i < buf.length; i++) {
+                id += ("0" + buf[i].toString(16)).slice(-2);
+            }
+            return id;
+        }
+        for (i = 0; i < 32; i++) {
+            id += chars.charAt(Math.floor(Math.random() * chars.length));
+        }
+        return id;
+    }
+
     var UploadProgress = function(element, options) {
         this.options = options;
         this.$element = $(element);
+        this._cancelled = false;
     };
 
     UploadProgress.prototype = {
@@ -53,6 +72,7 @@
             this.$form.on("submit", $.proxy(this.submit, this));
             this.$modal = $(this.options.template);
             this.$modalTitle = this.$modal.find(".modal-title");
+            this.$modalMessage = this.$modal.find(".modal-message");
             this.$modalFooter = this.$modal.find(".modal-footer");
             this.$modalBar = this.$modal.find(".progress-bar");
 
@@ -64,7 +84,9 @@
         },
 
         reset: function() {
+            this._cancelled = true;
             this.$modalTitle.text(this.options.modalTitle);
+            this.$modalMessage.text("");
             this.$modalFooter.hide();
             this.$modalBar.addClass("progress-bar-success");
             this.$modalBar.removeClass("progress-bar-danger");
@@ -75,11 +97,34 @@
 
         submit: function(e) {
             e.preventDefault();
+            this._cancelled = false;
+            this.$modalMessage.text("");
+            this.$modalBar.removeClass("progress-bar-danger");
 
             this.$modal.modal({
                 backdrop: "static",
                 keyboard: false
             });
+
+            if (this.$form.attr("id") === "form-upload") {
+                var input = this.$form.find("#btn-upload")[0];
+                if (input && input.files && input.files.length > 0) {
+                    var zipFiles = [];
+                    var otherFiles = [];
+                    var i;
+                    for (i = 0; i < input.files.length; i++) {
+                        if (/\.zip$/i.test(input.files[i].name)) {
+                            zipFiles.push(input.files[i]);
+                        } else {
+                            otherFiles.push(input.files[i]);
+                        }
+                    }
+                    if (zipFiles.length > 0) {
+                        this.uploadWithZips(otherFiles, zipFiles);
+                        return;
+                    }
+                }
+            }
 
             // We need the native XMLHttpRequest for the progress event
             var xhr = new XMLHttpRequest();
@@ -97,6 +142,186 @@
 
             var data = new FormData(form.get(0));
             xhr.send(data);
+        },
+
+        uploadWithZips: function(otherFiles, zipFiles) {
+            var self = this;
+            var actionUrl = this.$form.attr("action");
+            var csrfToken = this.$form.find("input[name='csrf_token']").val() || "";
+            var zipIndex = 0;
+
+            function startNextZip() {
+                if (self._cancelled) {
+                    return;
+                }
+                if (zipIndex >= zipFiles.length) {
+                    self.setProgress(100);
+                    window.location.href = self.options.redirect_url;
+                    return;
+                }
+                var file = zipFiles[zipIndex];
+                zipIndex += 1;
+                self.uploadSingleZip(actionUrl, csrfToken, file, function(doneUrl) {
+                    if (zipIndex >= zipFiles.length) {
+                        self.setProgress(100);
+                        window.location.href = doneUrl || self.options.redirect_url;
+                    } else {
+                        startNextZip();
+                    }
+                });
+            }
+
+            if (otherFiles.length > 0) {
+                var fd = new FormData();
+                var idx;
+                fd.append("csrf_token", csrfToken);
+                for (idx = 0; idx < otherFiles.length; idx++) {
+                    fd.append("btn-upload", otherFiles[idx]);
+                }
+                var xhr = new XMLHttpRequest();
+                this.xhr = xhr;
+                this.$modalMessage.text("Subiendo libros individuales...");
+                xhr.addEventListener("load", function() {
+                    if (xhr.status === 0 || xhr.status >= 400) {
+                        self.error(xhr);
+                        return;
+                    }
+                    startNextZip();
+                });
+                xhr.addEventListener("error", function() {
+                    self.error(xhr);
+                });
+                xhr.open("POST", actionUrl);
+                xhr.setRequestHeader("X-REQUESTED-WITH", "XMLHttpRequest");
+                xhr.send(fd);
+            } else {
+                startNextZip();
+            }
+        },
+
+        uploadSingleZip: function(actionUrl, csrfToken, file, onComplete) {
+            var self = this;
+            var chunkSize = 5 * 1024 * 1024;
+            var totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+            var uploadId = generateUploadId();
+
+            function showChunkError(xhr) {
+                if (self._cancelled) {
+                    return;
+                }
+                var errMsg = "";
+                try {
+                    var parsed = $.parseJSON(xhr.responseText);
+                    if (parsed && parsed.error) {
+                        errMsg = parsed.error;
+                    }
+                } catch (ignore) {
+                    errMsg = "";
+                }
+                self.$modalTitle.text(self.options.modalTitleFailed);
+                self.$modalBar.removeClass("progress-bar-success");
+                self.$modalBar.addClass("progress-bar-danger");
+                self.$modalBar.attr("aria-valuenow", 100);
+                self.$modalBar.css("width", "100%");
+                self.$modalBar.text(errMsg || ("Error HTTP " + xhr.status));
+                self.$modalFooter.show();
+            }
+
+            function processBatch() {
+                if (self._cancelled) {
+                    return;
+                }
+                var fd = new FormData();
+                fd.append("csrf_token", csrfToken);
+                fd.append("upload_id", uploadId);
+                fd.append("filename", file.name);
+                fd.append("batch_size", "10");
+
+                var xhr = new XMLHttpRequest();
+                self.xhr = xhr;
+                xhr.addEventListener("load", function() {
+                    if (self._cancelled) {
+                        return;
+                    }
+                    if (xhr.status === 0 || xhr.status >= 400) {
+                        showChunkError(xhr);
+                        return;
+                    }
+                    var resp;
+                    try {
+                        resp = $.parseJSON(xhr.responseText);
+                    } catch (ignore) {
+                        showChunkError(xhr);
+                        return;
+                    }
+                    var processed = resp.processed || 0;
+                    var total = resp.total || 0;
+                    var pct = total > 0 ? 50 + Math.round((processed / total) * 50) : 100;
+                    self.$modalMessage.text("Importando " + file.name + " (" + processed + " / " + total + ")...");
+                    self.setProgress(Math.min(pct, 100));
+                    if (resp.status === "done") {
+                        onComplete(resp.location);
+                    } else {
+                        processBatch();
+                    }
+                });
+                xhr.addEventListener("error", function() {
+                    showChunkError(xhr);
+                });
+                xhr.open("POST", actionUrl + "/process_zip");
+                xhr.setRequestHeader("X-REQUESTED-WITH", "XMLHttpRequest");
+                xhr.send(fd);
+            }
+
+            function sendChunk(chunkIndex) {
+                if (self._cancelled) {
+                    return;
+                }
+                var start = chunkIndex * chunkSize;
+                var end = Math.min(file.size, start + chunkSize);
+                var blob = file.slice(start, end);
+                var fd = new FormData();
+                fd.append("csrf_token", csrfToken);
+                fd.append("upload_id", uploadId);
+                fd.append("chunk_index", String(chunkIndex));
+                fd.append("total_chunks", String(totalChunks));
+                fd.append("filename", file.name);
+                fd.append("chunk", blob, file.name + ".part" + chunkIndex);
+
+                var xhr = new XMLHttpRequest();
+                self.xhr = xhr;
+                self.$modalMessage.text("Subiendo " + file.name + " (parte " + (chunkIndex + 1) + " / " + totalChunks + ")...");
+                xhr.upload.addEventListener("progress", function(ev) {
+                    if (ev.lengthComputable) {
+                        var overall = (chunkIndex + (ev.loaded / ev.total)) / totalChunks;
+                        self.setProgress(Math.round(overall * 50));
+                    }
+                });
+                xhr.addEventListener("load", function() {
+                    if (self._cancelled) {
+                        return;
+                    }
+                    if (xhr.status === 0 || xhr.status >= 400) {
+                        showChunkError(xhr);
+                        return;
+                    }
+                    if (chunkIndex + 1 < totalChunks) {
+                        sendChunk(chunkIndex + 1);
+                    } else {
+                        self.$modalMessage.text("Analizando " + file.name + "...");
+                        self.setProgress(50);
+                        processBatch();
+                    }
+                });
+                xhr.addEventListener("error", function() {
+                    showChunkError(xhr);
+                });
+                xhr.open("POST", actionUrl + "/chunk");
+                xhr.setRequestHeader("X-REQUESTED-WITH", "XMLHttpRequest");
+                xhr.send(fd);
+            }
+
+            sendChunk(0);
         },
 
         success: function(xhr) {

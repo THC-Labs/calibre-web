@@ -98,6 +98,22 @@ class TestEnvironmentNamespaceResolution(unittest.TestCase):
             self.assertEqual(self.config.get_backbone_jwt_audience(), "calibre-web")
             self.assertFalse(self.config.is_backbone_auto_register())
 
+    def test_backbone_auto_register_db_precedence(self):
+        # Loaded app.db setting must override stale env var
+        with patch.dict(os.environ, {"CALIBRE_BACKBONE_AUTO_REGISTER": "false"}, clear=True):
+            self.config.config_backbone_auto_register = True
+            self.assertTrue(self.config.is_backbone_auto_register())
+
+        with patch.dict(os.environ, {"CALIBRE_BACKBONE_AUTO_REGISTER": "true"}, clear=True):
+            self.config.config_backbone_auto_register = False
+            self.assertFalse(self.config.is_backbone_auto_register())
+
+        # Empty env var with unloaded DB config defaults to True
+        from cps.config_sql import ConfigSQL
+        fresh = ConfigSQL()
+        with patch.dict(os.environ, {"CALIBRE_BACKBONE_AUTO_REGISTER": "  "}, clear=True):
+            self.assertTrue(fresh.is_backbone_auto_register())
+
 
 if __name__ == '__main__':
     unittest.main()

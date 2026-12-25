@@ -23,6 +23,7 @@ import json
 import mimetypes
 import chardet  # dependency of requests
 import copy
+from decimal import Decimal, ROUND_HALF_UP
 from importlib.metadata import metadata
 
 from flask import Blueprint, jsonify, request, redirect, send_from_directory, make_response, flash, abort, url_for
@@ -1630,6 +1631,78 @@ def read_book(book_id, book_format):
         return redirect(url_for("web.index"))
 
 
+def _sync_calibre_book_rating(book, rating_x2_or_none):
+    if rating_x2_or_none is None:
+        if book.ratings:
+            book.ratings.clear()
+    else:
+        existing = calibre_db.session.query(db.Ratings).filter(db.Ratings.rating == rating_x2_or_none).first()
+        if not existing:
+            existing = db.Ratings(rating=rating_x2_or_none)
+        if book.ratings:
+            book.ratings[0] = existing
+        else:
+            book.ratings.append(existing)
+    calibre_db.set_metadata_dirty(book.id)
+    calibre_db.session.commit()
+
+
+@web.route("/book/<int:book_id>/rate", methods=["POST"])
+@user_login_required
+def rate_book(book_id):
+    if current_user.is_anonymous:
+        abort(403)
+
+    book = calibre_db.get_filtered_book(book_id, allow_show_archived=True)
+    if not book:
+        return jsonify({"error": "Book not found"}), 404
+
+    payload = request.get_json(silent=True)
+    if payload is None:
+        payload = request.form
+    raw_rating = payload.get("rating")
+    try:
+        rating = int(raw_rating)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Rating must be an integer between 0 and 5"}), 400
+    if rating < 0 or rating > 5:
+        return jsonify({"error": "Rating must be an integer between 0 and 5"}), 400
+
+    existing = (
+        ub.session.query(ub.BookRating)
+        .filter(ub.BookRating.user_id == current_user.id, ub.BookRating.book_id == book_id)
+        .first()
+    )
+    if rating == 0:
+        if existing:
+            ub.session.delete(existing)
+    else:
+        if existing:
+            existing.rating = rating
+        else:
+            ub.session.add(ub.BookRating(user_id=current_user.id, book_id=book_id, rating=rating))
+    ub.session.commit()
+
+    rows = ub.session.query(ub.BookRating).filter(ub.BookRating.book_id == book_id).all()
+    if rows:
+        avg = sum(r.rating for r in rows) / float(len(rows))
+        stars_rounded = int(Decimal(str(avg)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        _sync_calibre_book_rating(book, stars_rounded * 2)
+        avg_out = round(avg, 1)
+    else:
+        stars_rounded = 0
+        avg_out = 0
+        _sync_calibre_book_rating(book, None)
+
+    return jsonify({
+        "status": "ok",
+        "user_rating": rating,
+        "avg_rating": avg_out,
+        "rating_count": len(rows),
+        "display_stars": stars_rounded,
+    })
+
+
 @web.route("/book/<int:book_id>")
 @login_required_if_no_ano
 def show_book(book_id):
@@ -1666,12 +1739,30 @@ def show_book(book_id):
             if media_format.format.lower() in constants.EXTENSIONS_AUDIO:
                 entry.audio_entries.append(media_format.format.lower())
 
+        rating_rows = ub.session.query(ub.BookRating).filter(ub.BookRating.book_id == book_id).all()
+        rating_count = len(rating_rows)
+        if rating_count > 0:
+            rating_avg = round(sum(r.rating for r in rating_rows) / float(rating_count), 1)
+        elif entry.ratings:
+            rating_avg = round(entry.ratings[0].rating / 2.0, 1)
+        else:
+            rating_avg = 0
+        user_rating = 0
+        if not current_user.is_anonymous:
+            for r in rating_rows:
+                if r.user_id == current_user.id:
+                    user_rating = r.rating
+                    break
+
         return render_title_template('detail.html',
                                      entry=entry,
                                      cc=cc,
                                      is_xhr=request.headers.get('X-Requested-With') == 'XMLHttpRequest',
                                      title=entry.title,
                                      books_shelfs=book_in_shelves,
+                                     user_rating=user_rating,
+                                     rating_avg=rating_avg,
+                                     rating_count=rating_count,
                                      page="book")
     else:
         log.debug("Selected book is unavailable. File does not exist or is not accessible")

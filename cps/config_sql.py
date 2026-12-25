@@ -396,14 +396,18 @@ class ConfigSQL(object):
         return env_val.strip() if env_val else ""
 
     def is_backbone_auto_register(self):
-        env_val = (
-            os.getenv("CALIBRE_BACKBONE_AUTO_REGISTER") or
-            os.getenv("THC_BACKBONE_AUTO_REGISTER") or
-            os.getenv("BACKBONE_AUTO_REGISTER")
-        )
-        if env_val is not None:
-            return env_val.strip().lower() in ("1", "true", "yes")
-        return bool(getattr(self, "config_backbone_auto_register", True))
+        # Once app.db settings are loaded, let the Admin UI checkbox control auto-registration live
+        if "config_backbone_auto_register" in self.__dict__ and self.config_backbone_auto_register is not None:
+            return bool(self.config_backbone_auto_register)
+        for env_key in (
+            "CALIBRE_BACKBONE_AUTO_REGISTER",
+            "THC_BACKBONE_AUTO_REGISTER",
+            "BACKBONE_AUTO_REGISTER",
+        ):
+            env_val = os.getenv(env_key)
+            if env_val is not None and env_val.strip() != "":
+                return env_val.strip().lower() in ("1", "true", "yes")
+        return True
 
     def set_from_dictionary(self, dictionary, field, convertor=None, default=None, encode=None):
         """Possibly updates a field of this object.
