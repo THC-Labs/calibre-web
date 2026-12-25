@@ -122,7 +122,21 @@ jobs:
             cd /opt/thclabs
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
             
-            # Targeted deployment: ONLY pull and restart this service
+            # The VPS pins images by commit tag (no :latest). Bump the pin to the
+            # commit that just passed CI, then pull and recreate only this service.
+            NEW_TAG="sha-${GITHUB_SHA::7}"
+            IMAGE_RE='ghcr\.io/thc-labs/calibre-web:[A-Za-z0-9._-]+'
+            FILES=$(grep -lEi "$IMAGE_RE" docker-compose*.yml compose*.yml .env 2>/dev/null || true)
+            if [ -z "$FILES" ]; then
+              echo "ERROR: no reference to ghcr.io/thc-labs/calibre-web:<tag> found in /opt/thclabs (compose/.env). Aborting." >&2
+              exit 1
+            fi
+            for f in $FILES; do
+              cp "$f" "$f.bak"
+              sed -Ei "s#(ghcr\.io/thc-labs/calibre-web):[A-Za-z0-9._-]+#\1:${NEW_TAG}#I" "$f"
+              echo "Pinned $f -> ${NEW_TAG}"
+            done
+            docker compose config | grep -i "calibre-web:${NEW_TAG}" || { echo "ERROR: resolved compose does not use ${NEW_TAG}" >&2; exit 1; }
             docker compose pull calibre-web
             docker compose up -d calibre-web
             docker image prune -f
