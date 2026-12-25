@@ -449,7 +449,7 @@ class TestBackboneAuthRoutes(unittest.TestCase):
             "username": "new_discord_hero"
         }, None)
 
-        # Mock no existing OAuth link and no existing username collision
+        # Mock no existing OAuth link and no existing username/email collision
         mock_query = MagicMock()
         mock_session.query.return_value = mock_query
         mock_query.filter_by.return_value.first.return_value = None
@@ -494,6 +494,7 @@ class TestBackboneAuthRoutes(unittest.TestCase):
 
         existing_user = MagicMock()
         existing_user.name = "existing_user"
+        existing_user.email = ""
 
         oauth_entry = MagicMock()
         oauth_entry.user = existing_user
@@ -501,12 +502,15 @@ class TestBackboneAuthRoutes(unittest.TestCase):
         mock_query = MagicMock()
         mock_session.query.return_value = mock_query
         mock_query.filter_by.return_value.first.return_value = oauth_entry
+        mock_query.filter.return_value.first.return_value = None
 
         response = self.client.get('/auth/callback?code=auth_code_xyz')
         self.assertEqual(response.status_code, 302)
         self.assertIn('/', response.headers['Location'])
         self.assertTrue(mock_login.called)
         self.assertEqual(oauth_entry.token, "valid_jwt")
+        # Empty email should be backfilled with placeholder
+        self.assertEqual(existing_user.email, "discord_555666777@thehashcode.org")
 
     @patch("cps.backbone_auth.current_user")
     @patch("cps.ub.session")
