@@ -115,5 +115,122 @@ class TestEnvironmentNamespaceResolution(unittest.TestCase):
             self.assertTrue(fresh.is_backbone_auto_register())
 
 
+class TestPersistentLibraryRelocation(unittest.TestCase):
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.shutil = shutil
+        self.tmp = tempfile.mkdtemp(prefix="cw_persist_")
+        self.app_dir = os.path.join(self.tmp, "app")
+        self.app_lib = os.path.join(self.app_dir, "library")
+        self.books_dir = os.path.join(self.tmp, "books")
+        self.config_dir = os.path.join(self.tmp, "config")
+        os.makedirs(self.app_lib, exist_ok=True)
+        os.makedirs(self.books_dir, exist_ok=True)
+        os.makedirs(self.config_dir, exist_ok=True)
+        self.seed_db = os.path.join(self.app_lib, "metadata.db")
+        with open(self.seed_db, "wb") as handle:
+            handle.write(b"SEED_METADATA_DB")
+
+    def tearDown(self):
+        self.shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_relocates_ephemeral_app_library_to_mounted_books_and_seeds_db(self):
+        from cps.config_sql import _Settings, ensure_persistent_calibre_dir
+        settings = _Settings()
+        settings.config_calibre_dir = self.app_lib
+        mounts = {"/", self.books_dir, self.config_dir}
+        with patch.dict(os.environ, {}, clear=True):
+            changed = ensure_persistent_calibre_dir(
+                settings,
+                mountpoints=mounts,
+                books_dir=self.books_dir,
+                config_dir=self.config_dir,
+                base_dir=self.app_dir,
+                seed_db_path=self.seed_db,
+            )
+        self.assertTrue(changed)
+        self.assertEqual(settings.config_calibre_dir, self.books_dir)
+        self.assertTrue(os.path.isfile(os.path.join(self.books_dir, "metadata.db")))
+
+    def test_preserves_existing_metadata_db_on_mounted_books(self):
+        from cps.config_sql import _Settings, ensure_persistent_calibre_dir
+        existing_db = os.path.join(self.books_dir, "metadata.db")
+        with open(existing_db, "wb") as handle:
+            handle.write(b"EXISTING_LIBRARY_WITH_BOOKS")
+        settings = _Settings()
+        settings.config_calibre_dir = self.app_lib
+        mounts = {"/", self.books_dir, self.config_dir}
+        with patch.dict(os.environ, {}, clear=True):
+            changed = ensure_persistent_calibre_dir(
+                settings,
+                mountpoints=mounts,
+                books_dir=self.books_dir,
+                config_dir=self.config_dir,
+                base_dir=self.app_dir,
+                seed_db_path=self.seed_db,
+            )
+        self.assertTrue(changed)
+        self.assertEqual(settings.config_calibre_dir, self.books_dir)
+        with open(existing_db, "rb") as handle:
+            self.assertEqual(handle.read(), b"EXISTING_LIBRARY_WITH_BOOKS")
+
+    def test_falls_back_to_mounted_config_library_when_books_is_unmounted(self):
+        from cps.config_sql import _Settings, ensure_persistent_calibre_dir
+        settings = _Settings()
+        settings.config_calibre_dir = self.app_lib
+        # Only /config is mounted; /books sits on the same ephemeral root as /app
+        mounts = {"/", self.config_dir}
+        with patch.dict(os.environ, {}, clear=True):
+            changed = ensure_persistent_calibre_dir(
+                settings,
+                mountpoints=mounts,
+                books_dir=self.books_dir,
+                config_dir=self.config_dir,
+                base_dir=self.app_dir,
+                seed_db_path=self.seed_db,
+            )
+        expected = os.path.join(self.config_dir, "library")
+        self.assertTrue(changed)
+        self.assertEqual(settings.config_calibre_dir, expected)
+        self.assertTrue(os.path.isfile(os.path.join(expected, "metadata.db")))
+
+    def test_noop_outside_mounted_container_or_when_already_persistent(self):
+        from cps.config_sql import _Settings, ensure_persistent_calibre_dir
+        # 1. Local dev / bare metal: everything shares one mountpoint -> untouched
+        settings = _Settings()
+        settings.config_calibre_dir = self.app_lib
+        with patch.dict(os.environ, {}, clear=True):
+            changed = ensure_persistent_calibre_dir(
+                settings,
+                mountpoints={"/"},
+                books_dir=self.books_dir,
+                config_dir=self.config_dir,
+                base_dir=self.app_dir,
+                seed_db_path=self.seed_db,
+            )
+        self.assertFalse(changed)
+        self.assertEqual(settings.config_calibre_dir, self.app_lib)
+
+        # 2. Already on a custom mounted volume -> untouched
+        nas_dir = os.path.join(self.tmp, "nas_books")
+        os.makedirs(nas_dir, exist_ok=True)
+        with open(os.path.join(nas_dir, "metadata.db"), "wb") as handle:
+            handle.write(b"NAS_DB")
+        settings.config_calibre_dir = nas_dir
+        with patch.dict(os.environ, {}, clear=True):
+            changed2 = ensure_persistent_calibre_dir(
+                settings,
+                mountpoints={"/", self.books_dir, self.config_dir, nas_dir},
+                books_dir=self.books_dir,
+                config_dir=self.config_dir,
+                base_dir=self.app_dir,
+                seed_db_path=self.seed_db,
+            )
+        self.assertFalse(changed2)
+        self.assertEqual(settings.config_calibre_dir, nas_dir)
+
+
 if __name__ == '__main__':
     unittest.main()
