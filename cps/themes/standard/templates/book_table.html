@@ -123,12 +123,14 @@
                 <!--{{ text_table_row('custom_column_' + c.id|string, _('Enter ') + c.name, c.name, false, false) }} -->
               {% endif %}
             {% endfor %}
-          {% if current_user.role_delete_books() and current_user.role_edit()%}
+          {% if current_user.is_authenticated and not current_user.is_anonymous %}
             <th data-align="right" data-formatter="EbookActions" data-switchable="false">
+                {% if current_user.role_edit() %}
                 <div><div class="btn btn-default button_head disabled" aria-disabled="true">
                     {{_('Delete selected books')}}
                 </div></div>
                 <br>
+                {% endif %}
                 {{_('Delete')}}
             </th>
           {% endif %}
@@ -139,7 +141,7 @@
 
 {% endblock %}
 {% block modal %}
-{{ delete_book(current_user.role_delete_books()) }}
+{{ delete_book(current_user.is_authenticated and not current_user.is_anonymous) }}
 {{ delete_confirm_modal() }}
 {{ change_confirm_modal() }}
 {% if current_user.role_edit() %}

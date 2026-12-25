@@ -94,6 +94,19 @@
                             </a>
                         </div>
                     {% endif %}
+                    {% if can_delete_book %}
+                        <div class="btn-group" role="group" aria-label="Delete book">
+                            <button type="button"
+                                    class="btn btn-danger"
+                                    id="delete_detail_book"
+                                    data-toggle="modal"
+                                    data-delete-id="{{ entry.id }}"
+                                    data-target="#deleteModal"
+                                    title="{{ _('Delete Book') }}">
+                                <span class="glyphicon glyphicon-trash"></span> {{ _('Delete Book') }}
+                            </button>
+                        </div>
+                    {% endif %}
                     {% if current_user.role_download() %}
                         {% if entry.data|length %}
                             <div class="btn-group downloadBtn" role="group">

@@ -17,7 +17,7 @@ import cps
 if not cps.cli_param.gd_path:
     cps.cli_param.gd_path = "/tmp/test_gd.db"
 
-from cps import calibre_db, config, constants, db, ub
+from cps import calibre_db, config, constants, db, ub, zip_import
 from cps.cw_login import LoginManager
 from cps.editbooks import editbook
 from cps.web import web
@@ -437,6 +437,80 @@ class TestZipImportAndRatings(unittest.TestCase):
         self.assertEqual(d4["rating_count"], 0)
         calibre_db.session.refresh(book)
         self.assertEqual(len(book.ratings), 0)
+
+    def test_uploader_can_delete_own_book_without_delete_role_and_others_cannot(self):
+        self.assertFalse(self.alice.role_delete_books())
+        self.assertFalse(self.bob.role_delete_books())
+
+        epub_alice = make_minimal_epub_bytes("Alice Secret Notes", "Alice Author", "alice-del-1")
+        epub_bob = make_minimal_epub_bytes("Bob Shared Book", "Bob Author", "bob-del-1")
+
+        with patch("cps.editbooks.WorkerThread.add"), \
+                patch("cps.editbooks.helper.add_book_to_thumbnail_cache"):
+            self.current_test_user = self.alice
+            with patch("cps.editbooks.current_user", self.alice):
+                self.client.post(
+                    "/upload",
+                    data={"btn-upload": (io.BytesIO(epub_alice), "alice.epub")},
+                    content_type="multipart/form-data",
+                )
+            self.current_test_user = self.bob
+            with patch("cps.editbooks.current_user", self.bob):
+                self.client.post(
+                    "/upload",
+                    data={"btn-upload": (io.BytesIO(epub_bob), "bob.epub")},
+                    content_type="multipart/form-data",
+                )
+
+        alice_book = calibre_db.session.query(db.Books).filter(db.Books.title == "Alice Secret Notes").first()
+        bob_book = calibre_db.session.query(db.Books).filter(db.Books.title == "Bob Shared Book").first()
+        self.assertIsNotNone(alice_book)
+        self.assertIsNotNone(bob_book)
+
+        # Helper permission checks
+        self.assertTrue(zip_import.user_can_delete_book(self.alice, alice_book))
+        self.assertFalse(zip_import.user_can_delete_book(self.alice, bob_book))
+        self.assertTrue(zip_import.user_can_delete_book(self.bob, bob_book))
+        self.assertFalse(zip_import.user_can_delete_book(self.bob, alice_book))
+
+        admin_deleter = FakeUser(99, "moderator", role=constants.DEFAULT_USER_ROLES | constants.ROLE_DELETE_BOOKS)
+        self.assertTrue(zip_import.user_can_delete_book(admin_deleter, alice_book))
+        self.assertTrue(zip_import.user_can_delete_book(admin_deleter, bob_book))
+
+        # Bob tries to delete Alice's book via UI POST -> rejected, book still exists, redirected to detail view
+        self.current_test_user = self.bob
+        with patch("cps.editbooks.current_user", self.bob):
+            resp_forbidden = self.client.post(f"/delete/{alice_book.id}")
+        self.assertEqual(resp_forbidden.status_code, 302)
+        self.assertIn(f"/book/{alice_book.id}", resp_forbidden.headers.get("Location", ""))
+        self.assertIsNotNone(calibre_db.session.query(db.Books).filter(db.Books.id == alice_book.id).first())
+
+        # Alice deletes her own book via UI POST -> deleted from DB and disk
+        alice_book_dir = os.path.join(self.lib_dir, alice_book.path)
+        self.assertTrue(os.path.isdir(alice_book_dir))
+        self.current_test_user = self.alice
+        with patch("cps.editbooks.current_user", self.alice):
+            resp_ok = self.client.post(f"/delete/{alice_book.id}")
+        self.assertEqual(resp_ok.status_code, 302)
+        self.assertIsNone(calibre_db.session.query(db.Books).filter(db.Books.id == alice_book.id).first())
+        self.assertFalse(os.path.exists(alice_book_dir))
+
+        # Alice tries to delete Bob's book via AJAX -> rejected, Bob's book stays
+        with patch("cps.editbooks.current_user", self.alice):
+            resp_ajax_deny = self.client.post("/ajax/deletebook", json={"bookid": [bob_book.id]})
+        self.assertEqual(resp_ajax_deny.status_code, 200)
+        deny_payload = json.loads(resp_ajax_deny.data)
+        self.assertEqual(deny_payload[0]["type"], "danger")
+        self.assertIsNotNone(calibre_db.session.query(db.Books).filter(db.Books.id == bob_book.id).first())
+
+        # Bob deletes his own book via AJAX -> succeeds
+        self.current_test_user = self.bob
+        with patch("cps.editbooks.current_user", self.bob):
+            resp_ajax_ok = self.client.post("/ajax/deletebook", json={"bookid": [bob_book.id]})
+        self.assertEqual(resp_ajax_ok.status_code, 200)
+        ok_payload = json.loads(resp_ajax_ok.data)
+        self.assertEqual(ok_payload[0]["type"], "success")
+        self.assertIsNone(calibre_db.session.query(db.Books).filter(db.Books.id == bob_book.id).first())
 
 
 if __name__ == "__main__":

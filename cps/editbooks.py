@@ -1214,45 +1214,59 @@ def delete_whole_book(book_id, book):
     calibre_db.session.query(db.Books).filter(db.Books.id == book_id).delete()
 
 
+def _book_fallback_url(book_id):
+    if current_user.role_edit():
+        return url_for('edit-book.show_edit_book', book_id=book_id)
+    return url_for('web.show_book', book_id=book_id)
+
+
 def render_delete_book_result(book_format, book_id, location=""):
     if book_format:
         flash(_('Book Format Successfully Deleted'), category="success")
-        return redirect(url_for('edit-book.show_edit_book', book_id=book_id))
+        return redirect(_book_fallback_url(book_id))
     else:
         flash(_('Book Successfully Deleted'), category="success")
         return redirect(get_redirect_location(location, "web.index"))
 
 
 def check_delete_book(book_id, book_format, json_response, location=""):
-    if current_user.role_delete_books():
-        if json_response:
-            # if json response is set, it's possible to delete more than one book, but never a format is deleted
-            res = list()
-            for b in book_id:
+    message = _("You are missing permissions to delete books")
+    if json_response:
+        if isinstance(book_id, (list, tuple)):
+            book_ids = list(book_id)
+        elif book_id is None:
+            book_ids = []
+        else:
+            book_ids = [book_id]
+        if not book_ids:
+            return jsonify([{"location": url_for("web.index"), "type": "danger", "format": "",
+                             "message": message}])
+        res = list()
+        deleted_any = False
+        for b in book_ids:
+            target_book = calibre_db.get_book(b)
+            if current_user.role_delete_books() or zip_import.user_can_delete_book(current_user, target_book):
+                deleted_any = True
                 ret = delete_book_from_table(b)
                 if ret:
                     res.extend([ret])
-            if len(res) == 0:
-                return [{"location": get_redirect_location(location, "web.index"),
-                        "type": "success",
-                        "format": "",
-                        "message": _('Book Successfully Deleted')}]
-            return jsonify(res)
-        else:
-            return delete_book_from_UI(book_id, book_format, location)
-    message = _("You are missing permissions to delete books")
-    if json_response:
-        try:
-            return jsonify({"location": url_for("edit-book.show_edit_book", book_id=int(book_id)),
-                               "type": "danger",
-                               "format": "",
-                               "message": message})
-        except TypeError as e:
-            return jsonify({"location": url_for("web.index"), "type": "danger", "format": "",
-                            "message": str(e)})
-    else:
-        flash(message, category="error")
-        return redirect(url_for('edit-book.show_edit_book', book_id=book_id))
+            else:
+                res.append({"location": _book_fallback_url(b),
+                            "type": "danger",
+                            "format": "",
+                            "message": message})
+        if len(res) == 0 and deleted_any:
+            return [{"location": get_redirect_location(location, "web.index"),
+                    "type": "success",
+                    "format": "",
+                    "message": _('Book Successfully Deleted')}]
+        return jsonify(res)
+
+    target_book = calibre_db.get_book(book_id)
+    if current_user.role_delete_books() or zip_import.user_can_delete_book(current_user, target_book):
+        return delete_book_from_UI(book_id, book_format, location)
+    flash(message, category="error")
+    return redirect(_book_fallback_url(book_id))
 
 
 def delete_book_from_UI(book_id, book_format, location=""):
@@ -1262,7 +1276,7 @@ def delete_book_from_UI(book_id, book_format, location=""):
             result, error = helper.delete_book(book, config.get_book_path(), book_format=book_format.upper())
             if not result:
                 flash(error, category="error")
-                return redirect(url_for('edit-book.show_edit_book', book_id=book_id))
+                return redirect(_book_fallback_url(book_id))
             if error:
                 flash(error, category="warning")
             if not book_format:
@@ -1277,7 +1291,7 @@ def delete_book_from_UI(book_id, book_format, location=""):
             log.error_or_exception(ex)
             calibre_db.session.rollback()
             flash(str(ex), category="error")
-            return redirect(url_for('edit-book.show_edit_book', book_id=book_id))
+            return redirect(_book_fallback_url(book_id))
     else:
         # book not found
         log.error('Book with id "%s" could not be deleted: not found', book_id)
@@ -1290,28 +1304,28 @@ def delete_book_from_table(book_id):
         try:
             result, error = helper.delete_book(book, config.get_book_path(), book_format="")
             if not result:
-                return {"location": url_for("edit-book.show_edit_book", book_id=book_id),
+                return {"location": _book_fallback_url(book_id),
                         "type": "danger",
                         "format": "",
                         "message": error}
             delete_whole_book(book_id, book)
             calibre_db.session.commit()
             if error:
-                return {"location": url_for("edit-book.show_edit_book", book_id=book_id),
+                return {"location": _book_fallback_url(book_id),
                            "type": "warning",
                            "format": "",
                            "message": error}
         except Exception as ex:
             log.error_or_exception(ex)
             calibre_db.session.rollback()
-            return {"location": url_for("edit-book.show_edit_book", book_id=book_id),
+            return {"location": _book_fallback_url(book_id),
                     "type": "danger",
                     "format": "",
-                    "message": ex}
+                    "message": str(ex)}
     else:
         # book not found
         log.error('Book with id "%s" could not be deleted: not found', book_id)
-        return {"location": url_for("edit-book.show_edit_book", book_id=book_id),
+        return {"location": url_for("web.index"),
                 "type": "danger",
                 "format": "",
                 "message": _('Book with id "{}" could not be deleted: not found'.format(book_id))}
@@ -1355,10 +1369,12 @@ def render_edit_book(book_id):
                 allowed_conversion_formats.remove(file.format.lower())
     if kepub_possible:
         allowed_conversion_formats.append('kepub')
+    can_delete_book = zip_import.user_can_delete_book(current_user, book)
     return render_title_template('book_edit.html', book=book, authors=author_names, cc=cc,
                                  title=_("edit metadata"), page="editbook",
                                  conversion_formats=allowed_conversion_formats,
                                  config=config,
+                                 can_delete_book=can_delete_book,
                                  source_formats=valid_source_formats)
 
 

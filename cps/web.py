@@ -41,7 +41,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 from . import constants, logger, isoLanguages, services, limiter
 from . import db, ub, config, app
-from . import calibre_db, kobo_sync_status
+from . import calibre_db, kobo_sync_status, zip_import
 from .search import render_search_results, render_adv_search_results
 from .gdriveutils import getFileFromEbooksFolder, do_gdrive_download
 from .helper import check_valid_domain, check_email, check_username, \
@@ -909,6 +909,7 @@ def list_books():
         val = entry[0]
         val.is_archived = entry[1] is True
         val.read_status = entry[2] == ub.ReadBook.STATUS_FINISHED
+        val.can_delete = zip_import.user_can_delete_book(current_user, val)
         for lang_index in range(0, len(val.languages)):
             val.languages[lang_index].language_name = isoLanguages.get_language_name(get_locale(), val.languages[
                 lang_index].lang_code)
@@ -1754,6 +1755,7 @@ def show_book(book_id):
                     user_rating = r.rating
                     break
 
+        can_delete_book = zip_import.user_can_delete_book(current_user, entry)
         return render_title_template('detail.html',
                                      entry=entry,
                                      cc=cc,
@@ -1763,6 +1765,7 @@ def show_book(book_id):
                                      user_rating=user_rating,
                                      rating_avg=rating_avg,
                                      rating_count=rating_count,
+                                     can_delete_book=can_delete_book,
                                      page="book")
     else:
         log.debug("Selected book is unavailable. File does not exist or is not accessible")

@@ -6,7 +6,7 @@
         <!-- Always use full-sized image for the book edit page -->
         <img id="detailcover" title="{{book.title}}" src="{{url_for('web.get_cover', book_id=book.id, resolution='og', c=book|last_modified)}}" />
     </div>
-{% if current_user.role_delete_books() %}
+{% if current_user.role_delete_books() or can_delete_book %}
     <div class="text-center">
       <button type="button" class="btn btn-danger delete-book-btn-tooltip" id="delete" data-toggle="modal" data-delete-id="{{ book.id }}" data-target="#deleteModal" data-toggle-two="tooltip" data-placement="bottom" data-viewport=".btn-toolbar" title="{{_('Delete Book')}}">{{_("Delete Book")}}</button>
     </div>
@@ -227,7 +227,7 @@
 {% endblock %}
 
 {% block modal %}
-{{ delete_book(current_user.role_delete_books()) }}
+{{ delete_book(current_user.role_delete_books() or can_delete_book) }}
 {{ delete_confirm_modal() }}
 
 <div class="modal fade" id="metaModal" tabindex="-1" role="dialog" aria-labelledby="metaModalLabel">

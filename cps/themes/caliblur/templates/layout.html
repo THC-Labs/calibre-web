@@ -191,6 +191,9 @@
         </div>
       </div>
     </div>
+    {% if page not in ('editbook', 'book_table', 'tasks') %}
+    {{ delete_book(current_user.is_authenticated and not current_user.is_anonymous) }}
+    {% endif %}
     {% block modal %}{% endblock %}
     <!-- jQuery (necessary for Bootstrap's JavaScript plugins) -->
     <script src="{{ url_for('static', filename='js/libs/jquery.min.js') }}"></script>

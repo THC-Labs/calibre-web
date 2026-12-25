@@ -371,14 +371,23 @@
                     {% endif %}
 
                 {% endif %}
-                {% if current_user.role_edit() %}
+                {% if current_user.role_edit() or can_delete_book %}
                     <div class="col-sm-12">
                         <div class="btn-group" role="group" aria-label="Edit/Delete book">
+                            {% if current_user.role_edit() %}
                             <a href="{{ url_for('edit-book.show_edit_book', book_id=entry.id) }}"
                                class="btn btn-sm btn-primary" id="edit_book" role="button"><span
                                     class="glyphicon glyphicon-edit"></span> {{ _('Edit Metadata') }}</a>
+                            {% endif %}
+                            {% if can_delete_book %}
+                            <button type="button" class="btn btn-sm btn-danger" id="delete_detail_book"
+                                    data-toggle="modal" data-delete-id="{{ entry.id }}" data-target="#deleteModal"><span
+                                    class="glyphicon glyphicon-trash"></span> {{ _('Delete Book') }}</button>
+                            {% endif %}
                         </div>
+                        {% if current_user.role_edit() %}
                         <div class="btn btn-default" data-back="{{ url_for('web.index') }}" id="back">{{_('Cancel')}}</div>
+                        {% endif %}
                    </div>
                 {% endif %}
         </div>
