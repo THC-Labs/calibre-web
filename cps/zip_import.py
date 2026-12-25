@@ -70,6 +70,21 @@ def get_uploader_tag_name(user) -> Optional[str]:
     return f"Subido por: {clean_name}"
 
 
+def user_can_delete_book(user, book) -> bool:
+    """Return True if user has global delete rights or uploaded this book ('Subido por: <user>')."""
+    if not user or not getattr(user, "is_authenticated", False) or getattr(user, "is_anonymous", False):
+        return False
+    if hasattr(user, "role_delete_books") and user.role_delete_books():
+        return True
+    if not book:
+        return False
+    uploader_tag = get_uploader_tag_name(user)
+    if not uploader_tag:
+        return False
+    tags = getattr(book, "tags", None) or []
+    return any((getattr(t, "name", None) or "").casefold() == uploader_tag.casefold() for t in tags)
+
+
 def sha256_file(path: str) -> str:
     """Compute SHA-256 hex digest of a file in 64 KB chunks."""
     digest = hashlib.sha256()

@@ -973,6 +973,9 @@ function RestrictionActions (value, row) {
 
 /* Function for deleting books */
 function EbookActions (value, row) {
+    if (row && row.can_delete === false) {
+        return "";
+    }
     return [
         "<div class=\"book-remove\" data-toggle=\"modal\" data-target=\"#deleteModal\" data-ajax=\"1\" data-delete-id=\"" + row.id + "\" title=\"Remove\">",
         "<i class=\"glyphicon glyphicon-trash\"></i>",
