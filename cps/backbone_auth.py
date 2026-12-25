@@ -237,6 +237,14 @@ def exchange_code_for_jwt(
         return None, f"Network error connecting to Backbone: {e}"
 
 
+def _is_authenticated_non_anonymous() -> bool:
+    return bool(
+        current_user
+        and getattr(current_user, "is_authenticated", False)
+        and not getattr(current_user, "is_anonymous", False)
+    )
+
+
 @backbone_auth.route('/login/thc')
 def login():
     """Initiates the Discord authentication flow via THC Labs Backbone."""
@@ -244,8 +252,11 @@ def login():
         flash(_("THC Backbone authentication is not enabled"), category="error")
         return redirect(url_for('web.login'))
 
-    if current_user and current_user.is_authenticated:
-        return redirect(url_for('web.index'))
+    if _is_authenticated_non_anonymous():
+        wants_link = str(request.args.get('link', '')).lower() in ('1', 'true', 'yes')
+        already_linked = hasattr(current_user, 'has_backbone_link') and current_user.has_backbone_link()
+        if already_linked and not wants_link:
+            return redirect(url_for('web.index'))
 
     # Store redirect target if provided
     next_url = request.args.get('next')
@@ -339,7 +350,7 @@ def callback():
     provider_user_id = discord_id if discord_id else sub
 
     # Step 3A: User is already logged into Calibre-Web -> Account Linking Flow
-    if current_user and current_user.is_authenticated:
+    if _is_authenticated_non_anonymous():
         existing_link = ub.session.query(ub.OAuth).filter_by(
             provider=constants.PROVIDER_THC_BACKBONE,
             provider_user_id=provider_user_id

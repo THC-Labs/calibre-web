@@ -617,6 +617,107 @@ class TestBackboneAuthRoutes(unittest.TestCase):
         self.assertEqual(admin_user.role, constants.ADMIN_USER_ROLES)
         self.assertTrue(mock_session.commit.called)
 
+    @patch("cps.backbone_auth.login_user")
+    @patch("cps.ub.session")
+    @patch("cps.config.is_backbone_auto_register", return_value=True)
+    @patch("cps.backbone_auth.verify_backbone_jwt")
+    @patch("cps.backbone_auth.exchange_code_for_jwt", return_value=("valid_jwt", None))
+    @patch("cps.config.is_backbone_enabled", return_value=True)
+    def test_callback_auto_register_email_and_username_collision(
+        self, mock_enabled, mock_exchange, mock_verify,
+        mock_auto_reg, mock_session, mock_login
+    ):
+        mock_verify.return_value = (True, {
+            "sub": "user-uuid-8888",
+            "discordId": "999000111",
+            "username": "existing_hero"
+        }, None)
+
+        mock_query = MagicMock()
+        mock_session.query.return_value = mock_query
+        mock_query.filter_by.return_value.first.return_value = None
+
+        collision_user = MagicMock()
+        mock_query.filter.return_value.first.side_effect = [
+            collision_user,  # username "existing_hero" exists
+            None,            # username "existing_hero_thc" available
+            None             # email "discord_999000111@thehashcode.org" available
+        ]
+
+        response = self.client.get('/auth/callback?code=auth_code_xyz')
+        self.assertEqual(response.status_code, 302)
+        from cps import ub
+        added_entities = [call[0][0] for call in mock_session.add.call_args_list]
+        created_user = next((e for e in added_entities if isinstance(e, ub.User)), None)
+        self.assertIsNotNone(created_user)
+        self.assertEqual(created_user.name, "existing_hero_thc")
+        self.assertEqual(created_user.email, "discord_999000111@thehashcode.org")
+
+    @patch("cps.backbone_auth.current_user", new_callable=MagicMock)
+    @patch("cps.config.get_backbone_url", return_value="http://localhost:8080")
+    @patch("cps.config.is_backbone_enabled", return_value=True)
+    def test_login_authenticated_linking_and_guest_isolation(self, mock_enabled, mock_url, mock_current_user):
+        # Unlinked authenticated user can initiate Discord linking flow
+        mock_current_user.is_authenticated = True
+        mock_current_user.is_anonymous = False
+        mock_current_user.has_backbone_link.return_value = False
+        resp = self.client.get('/login/thc')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/oauth2/authorization/discord', resp.headers['Location'])
+
+        # Already linked user is redirected home without ?link=1
+        mock_current_user.has_backbone_link.return_value = True
+        resp = self.client.get('/login/thc')
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(urlparse(resp.headers['Location']).path, '/')
+
+        # Already linked user can still explicitly pass ?link=1
+        resp = self.client.get('/login/thc?link=1')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/oauth2/authorization/discord', resp.headers['Location'])
+
+        # Anonymous Guest (is_authenticated=True, is_anonymous=True) goes to Backbone login
+        mock_current_user.is_anonymous = True
+        resp = self.client.get('/login/thc')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/oauth2/authorization/discord', resp.headers['Location'])
+
+    @patch("cps.backbone_auth.login_user")
+    @patch("cps.backbone_auth.current_user", new_callable=MagicMock)
+    @patch("cps.ub.session")
+    @patch("cps.config.is_backbone_auto_register", return_value=True)
+    @patch("cps.backbone_auth.verify_backbone_jwt")
+    @patch("cps.backbone_auth.exchange_code_for_jwt", return_value=("valid_jwt", None))
+    @patch("cps.config.is_backbone_enabled", return_value=True)
+    def test_callback_guest_user_does_not_link_to_guest(
+        self, mock_enabled, mock_exchange, mock_verify,
+        mock_auto_reg, mock_session, mock_current_user, mock_login
+    ):
+        mock_current_user.is_authenticated = True
+        mock_current_user.is_anonymous = True
+        mock_current_user.id = 2
+
+        mock_verify.return_value = (True, {
+            "sub": "user-uuid-guest-test",
+            "discordId": "777888999",
+            "username": "guest_tester"
+        }, None)
+
+        mock_query = MagicMock()
+        mock_session.query.return_value = mock_query
+        mock_query.filter_by.return_value.first.return_value = None
+        mock_query.filter.return_value.first.return_value = None
+
+        response = self.client.get('/auth/callback?code=auth_code_guest')
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/', response.headers['Location'])
+        from cps import ub
+        added_entities = [call[0][0] for call in mock_session.add.call_args_list]
+        created_user = next((e for e in added_entities if isinstance(e, ub.User)), None)
+        self.assertIsNotNone(created_user)
+        self.assertEqual(created_user.name, "guest_tester")
+        self.assertTrue(mock_login.called)
+
 
 if __name__ == '__main__':
     unittest.main()
